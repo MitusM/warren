@@ -10,7 +10,12 @@ module.exports.prepareRequest = async (req, res, next) => {
   // ошибочное/пустое тело → пустой объект.
   const contentType = (req.headers['content-type'] || '').toLowerCase();
   let body = {};
-  if (contentType.includes('application/json')) {
+  // multipart/form-data (загрузка файлов на /upload/...) НЕ трогаем: стрим нужен
+  // целиком для busboy-парсера в upload-хендлере гэтвея. Если consume здесь —
+  // busboy получит пустоту и упадёт "Unexpected end of form" → 504.
+  if (contentType.startsWith('multipart/')) {
+    // body оставляем пустым, стрим НЕ читаем (await next() ниже)
+  } else if (contentType.includes('application/json')) {
     try {
       body = await parse.json(req);
     } catch (err) {
