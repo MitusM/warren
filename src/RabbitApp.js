@@ -22,20 +22,74 @@ class RabbitApp {
   }
 
   async createConnection() {
-    if (!this.connection) {
-      debug(() => 'creating connection');
-
-      this.connection = await amqplib.connect(this.options.rabbit.url);
-
-      ['error', 'close'].forEach((event) => {
-        this.connection.on(event, () => {
-          this.connection = null;
-          this.createConnection();
-        });
-      });
+    if (this.connection) {
+      return this.connection;
     }
 
+    // Если соединение уже устанавливается другим вызовом — ждём его,
+    // иначе при параллельных вызовах утекают дубли соединений.
+    if (this._connecting) {
+      return this._connecting;
+    }
+
+    this._connecting = this._connectWithRetry();
+
+    try {
+      this.connection = await this._connecting;
+    } finally {
+      this._connecting = null;
+    }
+
+    ['error', 'close'].forEach((event) => {
+      this.connection.on(event, () => {
+        this.connection = null;
+
+        // Не роняем процесс: реконнект в фоне, ошибку только логируем.
+        this.createConnection().catch((err) => {
+          debug(() => `reconnect failed: ${err && err.message}`);
+        });
+      });
+    });
+
     return this.connection;
+  }
+
+  /**
+   * Устанавливает соединение с ретраями и экспоненциальным backoff.
+   * Нужно, потому что брокер (Docker micromq-rabbit) может быть ещё не
+   * готов к handshake в момент старта стека: amqplib падал с
+   * «Socket closed abruptly during opening handshake», и это уходило
+   * unhandled rejection'ом, роняя Gateway. Ждём брокер, а не умираем.
+   */
+  async _connectWithRetry() {
+    const attempts = Number(process.env.RABBIT_CONNECT_RETRIES || 10);
+    const baseDelay = Number(process.env.RABBIT_CONNECT_RETRY_DELAY || 500);
+
+    let lastError;
+
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        debug(() => `creating connection (attempt ${attempt}/${attempts})`);
+
+        return await amqplib.connect(this.options.rabbit.url);
+      } catch (err) {
+        lastError = err;
+
+        // Последняя попытка — не ждём впустую.
+        if (attempt === attempts) {
+          break;
+        }
+
+        // 0.5s, 1s, 2s, 4s... но не дольше 5s.
+        const delay = Math.min(baseDelay * 2 ** (attempt - 1), 5000);
+
+        debug(() => `connect failed (${err && err.message}), retry in ${delay}ms`);
+
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+
+    throw lastError;
   }
 
   async createChannel(queueName, options) {
