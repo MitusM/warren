@@ -10,9 +10,10 @@ module.exports.prepareRequest = async (req, res, next) => {
   // ошибочное/пустое тело → пустой объект.
   const contentType = (req.headers['content-type'] || '').toLowerCase();
   let body = {};
-  // multipart/form-data (загрузка файлов на /upload/...) НЕ трогаем: стрим нужен
-  // целиком для busboy-парсера в upload-хендлере гэтвея. Если consume здесь —
-  // busboy получит пустоту и упадёт "Unexpected end of form" → 504.
+  // multipart/form-data НЕ трогаем: стрим нельзя консьюмить в prepareRequest,
+  // иначе busboy (в uploads-МС или любом потребителе) получит пустоту и упадёт
+  // "Unexpected end of form" → 504/garbage. Загрузка идёт мимо gateway — напрямую
+  // через nginx ^~ /files/ на uploads-МС (:7620).
   if (contentType.startsWith('multipart/')) {
     // body оставляем пустым, стрим НЕ читаем (await next() ниже)
   } else if (contentType.includes('application/json')) {
