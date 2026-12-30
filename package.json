@@ -3,6 +3,13 @@
   "version": "4.0.0",
   "description": "Microservice framework on Node.js + RabbitMQ (AMQP): gateway, RPC over Rabbit, self-heal реконнект, бинарные ответы, express-интеграция.",
   "main": "src/MicroService.js",
+  "files": [
+    "src",
+    "gateway.js",
+    "README.md",
+    "LICENSE.md",
+    "CHANGELOG.md"
+  ],
   "exports": {
     ".": "./src/MicroService.js",
     "./gateway": "./gateway.js",
