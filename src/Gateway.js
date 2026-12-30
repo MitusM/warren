@@ -33,12 +33,34 @@ class Gateway extends Server {
 
     this._consumersStarting = true;
 
+    try {
+      await this._ensureConsumers();
+    } finally {
+      this._consumersStarting = false;
+    }
+
+    this._consumersReady = true;
+  }
+
+  /**
+   * Идемпотентная регистрация consumer'ов очередей ответов пиров
+   * (queuePidName) на ТЕКУЩЕМ соединении. Безопасно вызывать повторно
+   * после реконнекта: каждый consumer регистрируется не чаще одного
+   * раза на соединение.
+   */
+  async _ensureConsumers() {
     const connection = await this.createConnection();
 
     await Promise.all(
       Object.values(this._microservices).map(async (microservice) => {
         // reuse gateway connection for microservices
-        microservice.connection = connection;
+        if (microservice.connection !== connection) {
+          microservice.connection = connection;
+        }
+
+        if (microservice._pidConsumeOn === connection) {
+          return;
+        }
 
         const [channel] = await Promise.all([
           microservice.createChannelByPid({
@@ -130,10 +152,10 @@ class Gateway extends Server {
 
           this._requests.delete(requestId);
         });
+
+        microservice._pidConsumeOn = connection;
       }),
     );
-
-    this._consumersReady = true;
   }
 
   middleware() {
@@ -204,6 +226,25 @@ class Gateway extends Server {
     if (!this._consumersReady) {
       await this._startConsumers();
     }
+
+    // Само-восстановление после обрыва соединения с брокером: RabbitApp
+    // пересоздаёт соединение, но каналы и consumer'ы остались на мёртвом
+    // соединении — сбрасываем кэш каналов пиров и регистрируем заново.
+    this.onReconnect(() => {
+      Object.values(this._microservices || {}).forEach((microservice) => {
+        microservice.requestsChannel = null;
+        microservice.responsesChannel = null;
+        microservice.pidChannel = null;
+      });
+
+      this._ensureConsumers()
+        .then(() => {
+          this._consumersReady = true;
+        })
+        .catch((err) => {
+          debug(() => `gateway re-consume failed: ${err && err.message}`);
+        });
+    });
 
     this.createServer(port);
   }

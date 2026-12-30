@@ -30,43 +30,98 @@ class MicroService extends BaseApp {
 
     this._consumersStarting = true;
 
-    const connection = await this.createConnection();
-
-    await Promise.all(
-      Object.values(this._microservices).map(async (microservice) => {
-        // reuse current microservice connection
-        microservice.connection = connection;
-
-        const [channel] = await Promise.all([
-          microservice.createChannelByPid({
-            autoDelete: true,
-          }),
-
-          // prepare requests channel for this.ask
-          microservice.createRequestsChannel(),
-        ]);
-
-        channel.consume(microservice.queuePidName, (message) => {
-          const json = parseRabbitMessage(message);
-
-          if (!json) {
-            channel.ack(message);
-
-            return;
-          }
-
-          const { response, statusCode, requestId } = json;
-          const { resolve } = this._requests.get(requestId);
-
-          resolve({ status: statusCode, response });
-
-          this._requests.delete(requestId);
-          channel.ack(message);
-        });
-      }),
-    );
+    try {
+      await this._ensureConsumers();
+    } finally {
+      this._consumersStarting = false;
+    }
 
     this._consumersReady = true;
+  }
+
+  /**
+   * Идемпотентная регистрация consumer'ов на ТЕКУЩЕМ соединении:
+   * своя очередь запросов (name:requests) + очереди ответов пиров
+   * (queuePidName). Безопасно вызывать повторно после реконнекта:
+   * каждый consumer регистрируется не чаще одного раза на соединение.
+   */
+  async _ensureConsumers() {
+    const requestsChannel = await this.createRequestsChannel();
+
+    debug(() => `starting to consume ${this.requestsQueueName}`);
+
+    // prepare responses channel before consume
+    await this.createResponsesChannel();
+
+    if (this._consumeRegisteredOn !== this.connection) {
+      requestsChannel.consume(this.requestsQueueName, async (message) => {
+        const json = parseRabbitMessage(message);
+
+        if (!json) {
+          requestsChannel.ack(message);
+
+          return;
+        }
+
+        const { requestId, queue, ...request } = json;
+
+        const responsesChannel = await this.createResponsesChannel();
+        const response = new Response(responsesChannel, queue, requestId);
+
+        request.app = this;
+        response.app = this;
+
+        if (isRpcAction(request)) {
+          await this._actions.handle(request, response);
+        } else {
+          await this._next(request, response);
+        }
+
+        requestsChannel.ack(message);
+      });
+
+      this._consumeRegisteredOn = this.connection;
+    }
+
+    for (const microservice of Object.values(this._microservices || {})) {
+      // reuse current microservice connection
+      if (microservice.connection !== this.connection) {
+        microservice.connection = this.connection;
+      }
+
+      if (microservice._pidConsumeOn === this.connection) {
+        continue;
+      }
+
+      const [channel] = await Promise.all([
+        microservice.createChannelByPid({
+          autoDelete: true,
+        }),
+
+        // prepare requests channel for this.ask
+        microservice.createRequestsChannel(),
+      ]);
+
+      channel.consume(microservice.queuePidName, (message) => {
+        const json = parseRabbitMessage(message);
+
+        if (!json) {
+          channel.ack(message);
+
+          return;
+        }
+
+        const { response, statusCode, requestId } = json;
+        const { resolve } = this._requests.get(requestId);
+
+        resolve({ status: statusCode, response });
+
+        this._requests.delete(requestId);
+        channel.ack(message);
+      });
+
+      microservice._pidConsumeOn = this.connection;
+    }
   }
 
   async ask(name, query) {
@@ -111,37 +166,26 @@ class MicroService extends BaseApp {
   }
 
   async start() {
-    const requestsChannel = await this.createRequestsChannel();
+    await this._ensureConsumers();
 
-    debug(() => `starting to consume ${this.requestsQueueName}`);
+    // Само-восстановление после обрыва соединения с брокером: RabbitApp
+    // пересоздаёт соединение, но каналы и consumer'ы (name:requests и
+    // очереди ответов пиров) остались на мёртвом соединении. Сбрасываем
+    // кэш каналов и регистрируем consumer'ов заново.
+    this.onReconnect(() => {
+      this.requestsChannel = null;
+      this.responsesChannel = null;
+      this.pidChannel = null;
 
-    // prepare responses channel before consume
-    await this.createResponsesChannel();
+      Object.values(this._microservices || {}).forEach((microservice) => {
+        microservice.requestsChannel = null;
+        microservice.responsesChannel = null;
+        microservice.pidChannel = null;
+      });
 
-    requestsChannel.consume(this.requestsQueueName, async (message) => {
-      const json = parseRabbitMessage(message);
-
-      if (!json) {
-        requestsChannel.ack(message);
-
-        return;
-      }
-
-      const { requestId, queue, ...request } = json;
-
-      const responsesChannel = await this.createResponsesChannel();
-      const response = new Response(responsesChannel, queue, requestId);
-
-      request.app = this;
-      response.app = this;
-
-      if (isRpcAction(request)) {
-        await this._actions.handle(request, response);
-      } else {
-        await this._next(request, response);
-      }
-
-      requestsChannel.ack(message);
+      this._ensureConsumers().catch((err) => {
+        debug(() => `re-consume failed: ${err && err.message}`);
+      });
     });
   }
 }

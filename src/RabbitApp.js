@@ -40,18 +40,55 @@ class RabbitApp {
       this._connecting = null;
     }
 
-    ['error', 'close'].forEach((event) => {
-      this.connection.on(event, () => {
-        this.connection = null;
+    const onDrop = () => {
+      this.connection = null;
 
-        // Не роняем процесс: реконнект в фоне, ошибку только логируем.
-        this.createConnection().catch((err) => {
+      // Каналы привязаны к умершему соединению: сбрасываем кэш, чтобы
+      // при следующем использовании они пересоздались на новом соединении.
+      this.requestsChannel = null;
+      this.responsesChannel = null;
+      this.pidChannel = null;
+
+      // Не роняем процесс: реконнект в фоне, ошибку только логируем.
+      // После успешного реконнекта даём шанс перерегистрировать
+      // consumer'ов — их подписки живут на каналах старого соединения
+      // и не переживают обрыв (иначе МС молча перестаёт отвечать,
+      // сообщения копятся в очереди, gateway отдаёт «Timed out»).
+      this.createConnection()
+        .then(() => this._runReconnectCallbacks())
+        .catch((err) => {
           debug(() => `reconnect failed: ${err && err.message}`);
         });
-      });
+    };
+
+    ['error', 'close'].forEach((event) => {
+      this.connection.on(event, onDrop);
     });
 
     return this.connection;
+  }
+
+  /**
+   * Колбэки, вызываемые после каждого успешного переподключения к брокеру.
+   * Используется, чтобы перерегистрировать consumer'ов (подписки живут
+   * на каналах старого соединения и не переживают обрыв).
+   */
+  onReconnect(callback) {
+    if (!this._reconnectCallbacks) {
+      this._reconnectCallbacks = [];
+    }
+
+    this._reconnectCallbacks.push(callback);
+  }
+
+  _runReconnectCallbacks() {
+    (this._reconnectCallbacks || []).forEach((callback) => {
+      try {
+        callback();
+      } catch (err) {
+        debug(() => `reconnect callback failed: ${err && err.message}`);
+      }
+    });
   }
 
   /**
