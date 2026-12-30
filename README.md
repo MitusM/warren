@@ -125,12 +125,18 @@ app.get('/preview/:id', async (req, res) => {
 
 ## Tests
 
+Тесты используют имена очередей `users`/`balances` — **только на отдельном RabbitMQ**
+(на живом брокере они конфликтуют с прод-микросервисами):
+
 ```sh
-$ RABBIT_URL=amqp://localhost node tests/apps/users.js &
-$ RABBIT_URL=amqp://localhost node tests/apps/balances.js &
-$ RABBIT_URL=amqp://localhost PORT=3000 node tests/apps/gateway.js &
+$ docker run -d --name warren-test-rabbit -p 5673:5672 rabbitmq:3
+$ RABBIT_URL=amqp://localhost:5673 node tests/apps/users.js &
+$ RABBIT_URL=amqp://localhost:5673 node tests/apps/balances.js &
+$ RABBIT_URL=amqp://localhost:5673 PORT=3000 node tests/apps/gateway.js &
 $ PORT=3000 npm test
 ```
+
+В CI (GitHub Actions) RabbitMQ поднимается отдельным docker-сервисом автоматически.
 
 ## Отличия от micromq (история)
 

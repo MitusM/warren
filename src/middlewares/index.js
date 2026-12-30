@@ -43,6 +43,12 @@ module.exports.prepareRequest = async (req, res, next) => {
   req.query = query;
   req.params = {};
 
+  // Session НЕ перезаписываем (иначе express-session в gateway видит
+  // пустую session с пустым sid и не пишет cookie). Но если сессии нет
+  // (standalone-МС/тесты без express-session) — создаём пустую, чтобы
+  // код вида req.session.x не падал на undefined.
+  req.session = req.session || {};
+
   await next();
 };
 
