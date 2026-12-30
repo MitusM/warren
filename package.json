@@ -1,7 +1,7 @@
 {
-  "name": "micromq",
-  "version": "3.0.2",
-  "description": "Microservice framework based on native Node.js HTTP module and AMQP protocol (express integration as feature).",
+  "name": "@frt/warren",
+  "version": "4.0.0",
+  "description": "Microservice framework on Node.js + RabbitMQ (AMQP): gateway, RPC over Rabbit, self-heal реконнект, бинарные ответы, express-интеграция.",
   "main": "src/MicroService.js",
   "scripts": {
     "test": "mocha ./tests --exit --timeout 30000"
@@ -15,10 +15,14 @@
     "amqp",
     "prometheus",
     "express",
-    "express-middleware"
+    "express-middleware",
+    "rpc"
   ],
-  "author": "Mikhail Semin",
-  "license": "MIT",
+  "author": "FRT (fork of micromq by Mikhail Semin)",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "amqplib": "^0.8.0",
     "co-body": "^6.1.0",
@@ -45,10 +49,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/bifot/micromq.git"
+    "url": "git+https://github.com/MitusM/warren.git"
   },
   "bugs": {
-    "url": "https://github.com/bifot/micromq/issues"
+    "url": "https://github.com/MitusM/warren/issues"
   },
-  "homepage": "https://github.com/bifot/micromq#readme"
+  "homepage": "https://github.com/MitusM/warren#readme"
 }
